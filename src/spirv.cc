@@ -27,6 +27,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -384,7 +385,7 @@ public:
   }
 
   SPIRVtype *decodeType(SPIRTypeMap &TypeMap, SPIRVConstMap &ConstMap,
-                        size_t PointerSize) {
+                        size_t PointerSize, bool Packed) {
     if (Opcode_ == spv::Op::OpTypeVoid) {
       return new SPIRVtypePOD(getWord(1), 0);
     }
@@ -446,7 +447,9 @@ public:
           logWarn("SPIR-V Parser: MemberId {} not found in type map", MemberId);
           continue;
         }
-        size_t MemberAlignment = Type->alignment();
+        // CPacked members are contiguous, including nested base subobjects.
+        // Any padding required by the original ABI is explicit in the IR.
+        size_t MemberAlignment = Packed ? 1 : Type->alignment();
         TotalSize = roundUp(TotalSize, MemberAlignment);
         TotalSize += Type->size();
         if (MemberAlignment > MaxAlignment)
@@ -762,6 +765,7 @@ private:
   bool parseInstructionStream(const InstWord *Stream, size_t NumWords) {
     const InstWord *StreamIntPtr = Stream;
     size_t PointerSize = 0;
+    std::set<InstWord> PackedStructs;
     InstWord CurrentKernelID = 0;
     SPVFuncInfo *CurrentKernelInfo = nullptr;
     while (NumWords > 0) {
@@ -790,8 +794,13 @@ private:
             std::make_pair(Inst->entryPointID(), Inst->entryPointName()));
       }
 
+      if (Inst->isDecoration(spv::DecorationCPacked))
+        PackedStructs.insert(Inst->getWord(1));
+
       if (Inst->isType()) {
-        auto *DecodedType = Inst->decodeType(TypeMap_, ConstMap_, PointerSize);
+        bool Packed = PackedStructs.count(Inst->getTypeID()) != 0;
+        auto *DecodedType =
+            Inst->decodeType(TypeMap_, ConstMap_, PointerSize, Packed);
         if (DecodedType) {
           TypeMap_.emplace(std::make_pair(Inst->getTypeID(), DecodedType));
         } else {
