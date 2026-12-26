@@ -317,6 +317,9 @@ if(NOT APPLE)
   add_shell_test(TestRDCNoDataLayoutWarning.bash)
   # Two translation units both including hip_bf16.h, device-linked with -fgpu-rdc.
   add_shell_test(TestBFloat16RDC.bash)
+  if(NOT CHIP_USE_NATIVE_VULKAN_SPIRV)
+    add_shell_test(TestKernelAddressRDC.bash)
+  endif()
 endif()
 add_subdirectory(rdcLink)
 add_test(NAME "TestHipccMultiSource" COMMAND 

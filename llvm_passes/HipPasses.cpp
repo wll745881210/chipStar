@@ -47,6 +47,7 @@
 #include "HipCanonicalizeGEP.h"
 #include "HipCoalesceDuplicatePhiPreds.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ConstantFolding.h"
@@ -793,6 +794,39 @@ addPassWithVerification(ModulePassManager &MPM, PassT &&P,
   }
 }
 
+// Clang emits these arrays to pull host-referenced kernels and variables
+// out of archives. After device linking they only keep stale kernel pointers
+// alive across signature changes (dynamic shared memory and argument spills).
+class HipDropExternalRootsPass
+    : public HipRequiredPassInfoMixin<HipDropExternalRootsPass> {
+public:
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    SmallPtrSet<GlobalVariable *, 8> Roots;
+    for (GlobalVariable &GV : M.globals()) {
+      StringRef Name = GV.getName();
+      if (GV.hasInternalLinkage() &&
+          (Name == "__clang_gpu_used_external" ||
+           Name.starts_with("__clang_gpu_used_external.")))
+        Roots.insert(&GV);
+    }
+    if (Roots.empty())
+      return PreservedAnalyses::all();
+
+    removeFromUsedLists(M, [&](Constant *C) {
+      auto *GV = dyn_cast<GlobalVariable>(C->stripPointerCasts());
+      return GV && Roots.contains(GV);
+    });
+    for (GlobalVariable *GV : Roots) {
+      GV->removeDeadConstantUsers();
+      if (GV->use_empty())
+        GV->eraseFromParent();
+    }
+    for (Function &F : M)
+      F.removeDeadConstantUsers();
+    return PreservedAnalyses::none();
+  }
+};
+
 static void addFullLinkTimePasses(ModulePassManager &MPM) {
   MPM.addPass(HipFixOpenCLMDPass()); // must be first or else we get OCL Version mismatch
 
@@ -821,6 +855,8 @@ static void addFullLinkTimePasses(ModulePassManager &MPM) {
   addPassWithVerification(MPM, RemoveNoInlineOptNoneAttrsPass(), "RemoveNoInlineOptNoneAttrsPass");
 
   addPassWithVerification(MPM, createModuleToFunctionPassAdaptor(HipLowerSwitchPass()), "HipLowerSwitchPass");
+
+  MPM.addPass(HipDropExternalRootsPass());
 
   // Before HipDynMem, which cannot rewrite a shared address in an initializer.
   addPassWithVerification(MPM, HipSharedAddrLocalInitPass(),
